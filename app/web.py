@@ -34,8 +34,10 @@ from config import (
 )
 from db import (
     add_admin,
+    add_norm_ignored_phrase,
     count_users_in_db,
     delete_complaint,
+    delete_norm_ignored_phrase,
     delete_owner_message,
     get_admins,
     get_all_complaints,
@@ -53,6 +55,7 @@ from db import (
     get_web_user,
     get_web_users,
     get_owner_notification_duplicate_ids,
+    get_norm_ignored_phrases,
     set_bot_access_block,
     is_cleanup_enabled,
     is_cleanup_skip_once_enabled,
@@ -314,6 +317,7 @@ async def api_state(request: web.Request):
                 "owner_notification_duplicate_ids": get_owner_notification_duplicate_ids(),
                 "tg_links_block": is_tg_links_block_enabled(),
                 "flood_info_channel_url": get_flood_info_channel_url(),
+                "norm_ignored_phrases": _rows_to_dicts(get_norm_ignored_phrases()),
                 "params": get_all_params(),
             },
             "lists": {
@@ -378,6 +382,29 @@ async def api_config(request: web.Request):
             raise web.HTTPBadRequest(text=f"{name} должен быть больше 0")
         set_int_param(name, value)
     return web.json_response({"ok": True})
+
+
+@_require("settings")
+async def api_norm_ignored_phrases(request: web.Request):
+    data = await _payload(request)
+    action = data.get("action")
+    if action == "add":
+        try:
+            phrase_id = add_norm_ignored_phrase(str(data.get("phrase") or ""))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        if phrase_id is None:
+            raise web.HTTPBadRequest(text="Такая фраза уже есть в списке")
+        return web.json_response({"ok": True, "id": phrase_id})
+    if action == "delete":
+        try:
+            phrase_id = int(data.get("id"))
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(text="Некорректный ID фразы")
+        if not delete_norm_ignored_phrase(phrase_id):
+            raise web.HTTPNotFound(text="Фраза не найдена")
+        return web.json_response({"ok": True})
+    raise web.HTTPBadRequest(text="Неизвестное действие")
 
 
 @_require("cleanup")
@@ -622,6 +649,7 @@ def create_web_app() -> web.Application:
     app.router.add_get("/api/me", api_me)
     app.router.add_get("/api/state", api_state)
     app.router.add_post("/api/config", api_config)
+    app.router.add_post("/api/norm-ignored-phrases", api_norm_ignored_phrases)
     app.router.add_post("/api/cleanup/run", api_cleanup_run)
     app.router.add_post("/api/telegram-admins", api_telegram_admins)
     app.router.add_post("/api/web-users", api_web_users)
@@ -873,6 +901,7 @@ function renderSettings() {
   const c = state.config, params = c.params;
   const duplicateSet = new Set((c.owner_notification_duplicate_ids || []).map(String));
   const duplicateAdmins = (state.lists.telegram_admins || []).map(a => `<label class="check"><input type="checkbox" name="duplicate_admin_ids" value="${esc(a.user_id)}" ${duplicateSet.has(String(a.user_id))?'checked':''}> ${esc(a.name || a.user_id)}</label>`).join('');
+  const ignoredPhrases = (c.norm_ignored_phrases || []).map(p => ({...p, action:`<button type="button" class="danger" onclick="deleteNormIgnoredPhrase(${Number(p.id)})">Удалить</button>`}));
   settings.innerHTML = `<form class="card" onsubmit="saveConfig(event,this)"><h3>Основные настройки</h3>
     <div class="grid three"><div><label>GROUP_ID</label><input name="group_id" value="${esc(c.group_id)}"></div><div><label>Норма за 2 недели</label><input name="norm_2w" value="${esc(c.norm_2w)}"></div><div><label>TG-ссылки</label><select name="tg_links_block"><option value="0">Разрешены</option><option value="1" ${c.tg_links_block?'selected':''}>Запрещены</option></select></div></div>
     <label>Дублировать ЛС влд для Telegram ID</label><input name="owner_notification_duplicate_ids" value="${esc((c.owner_notification_duplicate_ids || []).join(', '))}" placeholder="123456789, 987654321">
@@ -880,7 +909,9 @@ function renderSettings() {
     <label>Время чистки по МСК</label><input name="cleanup_time" type="time" value="${esc(c.cleanup_time || '20:00')}">
     <div class="perm-grid">${duplicateAdmins}</div>
     <div class="grid three">${Object.entries(params).map(([k,v])=>`<div><label>${esc(k)}</label><input name="param_${esc(k)}" value="${esc(v)}"></div>`).join('')}</div>
-    <div class="row" style="margin-top:12px"><label class="check"><input type="checkbox" name="cleanup_enabled" ${c.cleanup_enabled?'checked':''}> Авточистка</label><label class="check"><input type="checkbox" name="inactive_checks_enabled" ${c.inactive_checks_enabled?'checked':''}> Уведомления и варны за неактив</label><label class="check"><input type="checkbox" name="cleanup_skip_once"> Пропустить ближайшую чистку</label></div><div class="row"><button>Сохранить</button><button type="button" class="danger" onclick="restartBot()">Перезагрузить бота</button></div></form>`;
+    <div class="row" style="margin-top:12px"><label class="check"><input type="checkbox" name="cleanup_enabled" ${c.cleanup_enabled?'checked':''}> Авточистка</label><label class="check"><input type="checkbox" name="inactive_checks_enabled" ${c.inactive_checks_enabled?'checked':''}> Уведомления и варны за неактив</label><label class="check"><input type="checkbox" name="cleanup_skip_once"> Пропустить ближайшую чистку</label></div><div class="row"><button>Сохранить</button><button type="button" class="danger" onclick="restartBot()">Перезагрузить бота</button></div></form>
+    <form class="card" onsubmit="addNormIgnoredPhrase(event,this)"><h3>Фразы без учета нормы</h3><label>Фраза</label><div class="row"><input name="phrase" maxlength="500" required><button>Добавить</button></div></form>
+    ${tableCard('Исключенные фразы', ignoredPhrases, ['id','phrase','action'])}`;
 }
 async function saveConfig(event, form) {
   event.preventDefault();
@@ -893,6 +924,19 @@ async function saveConfig(event, form) {
 async function restartBot() {
   await post('/api/restart', {});
   toastMsg('Бот перезагружается');
+}
+async function addNormIgnoredPhrase(event, form) {
+  event.preventDefault();
+  const phrase = new FormData(form).get('phrase');
+  await post('/api/norm-ignored-phrases', {action:'add', phrase});
+  toastMsg('Фраза добавлена');
+  form.reset();
+  await loadState();
+}
+async function deleteNormIgnoredPhrase(id) {
+  await post('/api/norm-ignored-phrases', {action:'delete', id});
+  toastMsg('Фраза удалена');
+  await loadState();
 }
 function renderBroadcast() {
   if (!can('broadcast')) return;

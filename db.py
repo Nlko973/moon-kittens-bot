@@ -107,6 +107,17 @@ def init_db():
 
     cur.execute(
         """
+        CREATE TABLE IF NOT EXISTS norm_ignored_phrases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phrase TEXT NOT NULL,
+            normalized_phrase TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    cur.execute(
+        """
         CREATE TABLE IF NOT EXISTS admins (
             user_id INTEGER PRIMARY KEY,
             name TEXT
@@ -329,6 +340,69 @@ def set_biweekly_norm(value: int):
     set_setting("norm_2w", str(value))
 
 
+def _normalize_norm_ignored_phrase(value: str) -> str:
+    return (value or "").strip().casefold()
+
+
+def get_norm_ignored_phrases():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT id, phrase FROM norm_ignored_phrases ORDER BY id ASC")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+
+def add_norm_ignored_phrase(phrase: str) -> Optional[int]:
+    clean_phrase = (phrase or "").strip()
+    normalized_phrase = _normalize_norm_ignored_phrase(clean_phrase)
+    if not normalized_phrase:
+        raise ValueError("Phrase must not be empty")
+    if len(clean_phrase) > 500:
+        raise ValueError("Phrase must not exceed 500 characters")
+
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT INTO norm_ignored_phrases (phrase, normalized_phrase, created_at) VALUES (?, ?, ?)",
+            (clean_phrase, normalized_phrase, now_iso()),
+        )
+    except sqlite3.IntegrityError:
+        conn.close()
+        return None
+    phrase_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return int(phrase_id)
+
+
+def delete_norm_ignored_phrase(phrase_id: int) -> bool:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM norm_ignored_phrases WHERE id = ?", (phrase_id,))
+    deleted = cur.rowcount > 0
+    conn.commit()
+    conn.close()
+    return deleted
+
+
+def is_norm_ignored_phrase(text: Optional[str]) -> bool:
+    normalized_text = _normalize_norm_ignored_phrase(text or "")
+    if not normalized_text:
+        return False
+
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT 1 FROM norm_ignored_phrases WHERE normalized_phrase = ?",
+        (normalized_text,),
+    )
+    found = cur.fetchone() is not None
+    conn.close()
+    return found
+
+
 def is_cleanup_enabled() -> bool:
     return get_setting("cleanup_enabled", default="1") == "1"
 
@@ -502,7 +576,13 @@ def mark_user_joined(user_id: int, username: Optional[str], display_name: str, j
     conn.close()
 
 
-def add_message(user_id: int, username: Optional[str], display_name: str, at: Optional[datetime] = None):
+def add_message(
+    user_id: int,
+    username: Optional[str],
+    display_name: str,
+    at: Optional[datetime] = None,
+    count_for_norm: bool = True,
+):
     at = at or datetime.now()
     at_iso = at.isoformat(timespec="seconds")
     week_start = week_start_for(at)
@@ -528,15 +608,16 @@ def add_message(user_id: int, username: Optional[str], display_name: str, at: Op
         (user_id, None, display_name, at_iso, at_iso, at_iso),
     )
 
-    cur.execute(
-        """
-        INSERT INTO weekly_stats (week_start, user_id, count)
-        VALUES (?, ?, 1)
-        ON CONFLICT(week_start, user_id) DO UPDATE SET
-            count = count + 1
-        """,
-        (week_start, user_id),
-    )
+    if count_for_norm:
+        cur.execute(
+            """
+            INSERT INTO weekly_stats (week_start, user_id, count)
+            VALUES (?, ?, 1)
+            ON CONFLICT(week_start, user_id) DO UPDATE SET
+                count = count + 1
+            """,
+            (week_start, user_id),
+        )
 
     conn.commit()
     conn.close()

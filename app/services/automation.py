@@ -32,6 +32,7 @@ from db import (
     get_user_week_count,
     is_cleanup_enabled,
     is_inactive_checks_enabled,
+    is_norm_ignored_phrase,
     is_on_rest,
     mark_inactive_notice,
     mark_inactive_warned,
@@ -142,7 +143,12 @@ async def add_message_and_guard(message: Message):
     user = message.from_user
     remember_user(user)
 
-    add_message(user_id=user.id, username=user.username, display_name=user.full_name)
+    add_message(
+        user_id=user.id,
+        username=user.username,
+        display_name=user.full_name,
+        count_for_norm=not is_norm_ignored_phrase(message.text),
+    )
 
     if is_bot_admin(user.id) or is_on_rest(user.id):
         return
